@@ -1,0 +1,28 @@
+{
+  "name": "atbash-ai",
+  "owner": {
+    "name": "Atbash AI",
+    "url": "https://atbash.ai"
+  },
+  "metadata": {
+    "description": "Atbash AI safety plugins for Claude Code.",
+    "version": "0.5.0"
+  },
+  "plugins": [
+    {
+      "name": "atbash",
+      "source": "./plugins/atbash",
+      "description": "Fail-closed Atbash safety judgments plus browser-approved local onboarding and agent management for Claude Code.",
+      "version": "0.5.0",
+      "author": {
+        "name": "Atbash AI",
+        "url": "https://atbash.ai"
+      },
+      "homepage": "https://atbash.ai",
+      "repository": "https://github.com/Atbash-Ai/atbash-claude-plugin",
+      "license": "MIT",
+      "keywords": ["atbash", "safety", "security", "policy", "guardrails", "hooks"],
+      "category": "security"
+    }
+  ]
+}

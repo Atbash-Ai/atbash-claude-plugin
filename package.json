@@ -1,0 +1,38 @@
+{
+  "name": "atbash-claude-plugin",
+  "version": "0.5.0",
+  "license": "MIT",
+  "private": true,
+  "description": "Repository and Git-backed marketplace for the Atbash Safety plugin for Claude Code.",
+  "type": "module",
+  "packageManager": "npm@11.12.1",
+  "engines": {
+    "node": ">=22.13.0",
+    "npm": ">=10"
+  },
+  "workspaces": [
+    "plugins/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "build:marketplace": "npm run build:marketplace --workspace @atbash/claude-plugin",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "verify": "npm run typecheck && npm run lint && npm run build && npm run format:check"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Atbash-Ai/atbash-claude-plugin.git"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.20.1",
+    "esbuild": "0.28.1",
+    "eslint": "^10.7.0",
+    "prettier": "^3.9.6",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.65.0"
+  }
+}
