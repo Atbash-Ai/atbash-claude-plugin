@@ -17,7 +17,7 @@ if (requireIndex === -1) {
   if (environment !== expected) {
     process.stderr.write(
       `plugins/atbash/runtime was built for "${environment}", but this branch must ship "${expected}". ` +
-        `Rebuild it with ${expected === "prod" ? "npm run build:marketplace" : `npm run build:marketplace:${expected}`} and commit runtime/.\n`,
+        `Rebuild it with ${expected === "prod" ? "npm run build:marketplace" : `npm --prefix dev run build:marketplace`} and commit runtime/.\n`,
     );
     process.exit(1);
   }

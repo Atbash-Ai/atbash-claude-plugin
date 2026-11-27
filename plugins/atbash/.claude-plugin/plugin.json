@@ -1,6 +1,6 @@
 {
   "name": "atbash",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Guards Claude Code tool calls and provides browser-approved local Atbash onboarding and agent management.",
   "author": {
     "name": "Atbash AI",

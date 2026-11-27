@@ -2,13 +2,11 @@
 
 Atbash Safety checks Claude Code tool calls through a `PreToolUse` hook. The plugin ships a prebuilt runtime that bundles `@atbash/sdk` and its native bindings, so users never install the SDK or enter chain settings.
 
-While active, the guard is fail closed. A missing key, invalid configuration, network failure, timeout, `HOLD`, `BLOCK`, or malformed decision prevents the pending tool call. Only a canonical SDK result of `allow: true` with verdict `ALLOW` continues.
-
-While active, the guard is fail closed. A missing key, invalid configuration, network failure, timeout, `HOLD`, `BLOCK`, or malformed decision prevents the pending tool call. Only a judge answer of verdict `ALLOW` with an `allow` action (or the audit tier's explicit no-enforcement marker) continues.
+While active, the guard is fail closed. A missing key, invalid configuration, network failure, timeout, `HOLD`, `BLOCK`, or malformed decision prevents the pending tool call. Only a canonical SDK result of `allow: true` with verdict `ALLOW` continues. The one case where a refused action runs is an organisation that has chosen not to enforce (shadow, monitor or off mode): see [Shadow mode](#shadow-mode).
 
 ## Requirements
 
-- Claude Code 1.0.33 or newer
+- Claude Code 1.0.33 or newer; 2.1.295 or newer for a hook that fails or times out to block the call (see [The host boundary](#the-host-boundary))
 - Node.js 22.13.0 or newer
 - macOS arm64, Linux x64/arm64 (glibc), or Windows x64
 
@@ -43,8 +41,6 @@ Invoke the `atbash-setup` skill and ask Claude Code to start setup. The skill st
 
 Setup works with the plugin enabled. Until an agent is configured, the hook allows only the Atbash setup steps (the setup skill, its helper commands, the plan file it writes under `~/.config/atbash/plans/`, and reading or stopping the background task `profile connect` runs as — only that session's task output file can be read) and denies every other tool call. Once setup activates a profile, every tool call is judged again; `setup continue` reports the new agent's status itself, so no extra judged call is needed. An existing but invalid configuration stays fail closed.
 
-The Connect Atbash link must be on the service of the installed environment (see the table above). If it is not, the installed build is not the one you expect.
-
 Each new agent starts with a policy preset (Developer, DevOps, or Full baseline). Claude suggests one from the agent's purpose, and you can switch it on the Connect Atbash review page before approving. It is created as the organization policy "<agent name> Policy" and can be fine-tuned later under Policies in the dashboard.
 
 Use the `atbash-manage` skill for later name, purpose, risk, or active-state changes. Each change requires a fresh browser authorization.
@@ -54,7 +50,7 @@ Use the `atbash-manage` skill for later name, purpose, risk, or active-state cha
 After setup, start a new Claude Code session and review the Atbash hook with `/hooks`. Check the local agent status of the installed plugin with:
 
 ```bash
-ls ~/.claude/plugins/cache/atbash-ai/atbash/                          # the installed version, for example 0.5.0
+ls ~/.claude/plugins/cache/atbash-ai/atbash/                          # the installed version, for example 0.6.0
 node ~/.claude/plugins/cache/atbash-ai/atbash/<version>/runtime/status.cjs
 ```
 
@@ -92,19 +88,38 @@ The hook reads these settings:
 
 ## Decision behavior
 
-| Atbash result                               | Claude Code behavior                                              |
-| ------------------------------------------- | ----------------------------------------------------------------- |
-| `ALLOW` with `allow: true`                  | Executes the pending call                                         |
-| `HOLD`                                      | Blocks this attempt and shows its Atbash reference when available |
-| `BLOCK`                                     | Blocks this attempt                                               |
-| `ERROR` or inconsistent output              | Blocks this attempt                                               |
-| Missing/invalid configuration or hook input | Blocks this attempt                                               |
-| Judge still pending at the hard deadline    | Blocks this attempt                                               |
-| Hook runtime cannot load or crashes         | Blocks this attempt                                               |
-| Hook stopped by `SIGTERM`/`SIGINT`/`SIGHUP` | Blocks this attempt                                               |
-| Hook killed with `SIGKILL`                  | Not blocked: the host proceeds (see the host boundary below)      |
+| Atbash result                                                | Claude Code behavior                                              |
+| ------------------------------------------------------------ | ----------------------------------------------------------------- |
+| `ALLOW` with `allow: true`                                   | Executes the pending call                                         |
+| `BLOCK` or `HOLD` under a signed shadow, monitor or off mode | Executes the pending call and logs what would have happened       |
+| Recorded, not judged yet (shadow fast acknowledgement)       | Executes the pending call at once and logs the reference          |
+| Logged, not checked, while protection is Off or paused       | Executes the pending call; the dashboard shows it as logged       |
+| Logged, not checked, on a log-only plan or deactivated agent | Blocks this attempt                                               |
+| `HOLD`                                                       | Blocks this attempt and shows its Atbash reference when available |
+| `BLOCK`                                                      | Blocks this attempt                                               |
+| `ERROR` or inconsistent output                               | Blocks this attempt                                               |
+| Missing/invalid configuration or hook input                  | Blocks this attempt                                               |
+| Judge still pending at the hard deadline                     | Blocks this attempt                                               |
+| Hook runtime cannot load or crashes                          | Blocks this attempt                                               |
+| Hook stopped by `SIGTERM`/`SIGINT`/`SIGHUP`                  | Blocks this attempt                                               |
+| Hook killed, hung, or past the 35 s host timeout             | Blocks this attempt (2.1.295+; older Claude Code proceeds)        |
 
 For `HOLD`, operator review remains in Atbash. The plugin does not auto-poll or auto-execute an approved action; retry the original request explicitly after approval.
+
+### Shadow mode
+
+An organisation can run an agent in shadow mode (or the whole organisation in monitor or off mode): actions are judged and recorded, but a `BLOCK` or `HOLD` is not applied. The bundled SDK applies that mode on the client, and only when the judge states it in a signed answer bound to the call; a missing, unsigned or unknown mode enforces as usual. The bundled SDK does this from 0.16.0.
+
+In such a mode the hook permits the call immediately and tells you what enforcement would have done:
+
+- `would block: <reason>` (or `would hold: <reason>`) when the judge had reached a verdict;
+- `recorded, not judged yet` when the judge acknowledged the call before judging it. This is the fast path: the call does not wait for the judgment, so the verdict is not known locally and appears in the Atbash dashboard under the logged reference.
+
+Each line is written to the hook's standard error (visible with `claude --debug`) and appended, time-stamped, to `~/.config/atbash/shadow.log` (`$ATBASH_CONFIG_DIR/shadow.log` when set). The log is readable by you only, restarts past 1 MiB (the previous file is kept as `shadow.log.1`), and a log that cannot be written never blocks or delays a call.
+
+```bash
+tail -f ~/.config/atbash/shadow.log
+```
 
 ## Coverage and limits
 
@@ -112,13 +127,13 @@ The hook covers shell execution, file edits and writes, MCP calls, and the other
 
 ### The host boundary
 
-Claude Code treats a hook that times out, or exits with any code other than 0 or 2, as a non-blocking error and lets the tool call proceed. Two failures that would silently remove the gate are therefore handled by the entry point itself (`runtime/pre-tool-use.cjs`, a small un-bundled shim that loads the bundled hook `runtime/pre-tool-use-main.cjs`):
+`hooks/hooks.json` sets `"onFailure": "block"`, so on Claude Code 2.1.295 and later a hook that cannot start, times out, exits with any code other than 0 or 2, or prints invalid output blocks the tool call. Older versions ignore the setting and treat those failures as a non-blocking error that lets the call proceed. The entry point (`runtime/pre-tool-use.cjs`, a small un-bundled shim that loads the bundled hook `runtime/pre-tool-use-main.cjs`) still handles the failures it can catch itself, so on every version they are denied with a clear reason:
 
 - **Hard deadline.** The SDK budget (`ATBASH_HOOK_TIMEOUT_MS`) applies per request, and one judgment is several requests, so a slow but alive judge could outlive the 35 s hook timeout in `hooks/hooks.json`. The shim denies the call at `ATBASH_HOOK_DEADLINE_MS` (default 28,000 ms; accepted range 1,000-30,000, so that node start-up and the bundle load always fit under the host timeout) unless the bundled hook has already written its decision. An invalid value denies every call rather than running without a deadline.
 - **Runtime failure.** A bundled hook that cannot load, throws asynchronously, or leaves a promise rejected exits with a deny (exit code 0) instead of exit code 1 and no output. The deny text is fixed; nothing from the failure is echoed to the host.
-- **Stopped by a signal.** A hook ended by `SIGTERM`, `SIGINT` or `SIGHUP` before it decided writes the same fixed deny and exits 0 (under node's default action it would end with no output, which the host treats as non-blocking). `SIGKILL` cannot be caught: a hook killed that way ends with no output and the host lets the tool call proceed. Only the host can close that case.
+- **Stopped by a signal.** A hook ended by `SIGTERM`, `SIGINT` or `SIGHUP` before it decided writes the same fixed deny and exits 0 (under node's default action it would end with no output, which the host treats as non-blocking). `SIGKILL` cannot be caught: a hook killed that way ends with no output. On Claude Code 2.1.295 and later `onFailure: "block"` blocks the call; older versions let it proceed.
 - **Only the decision reaches standard output.** The bundled hook also carries library loggers whose sink is `console.log`; the shim diverts every standard-output chunk that is not a decision (a chunk that parses as JSON with a `hookSpecificOutput.permissionDecision` string; a log line that merely quotes one does not count) to standard error (the host transcript), so a stray log line can neither corrupt the decision nor count as one. Library diagnostics therefore appear in the transcript rather than on the decision channel; a closed standard error drops them. A bundle that wrote its decision but is still alive is ended once those bytes have drained.
-- **What the shim cannot close.** The deny is written synchronously, and if standard output cannot be written at all the shim exits with code 2 (a blocking error for the host) rather than 0 with an empty, permit-shaped output. A synchronous hang inside the bundle or the native SDK addon keeps the event loop from running the deadline timer at all; only the host timeout ends that, and that case is fail open at the host. A write straight to file descriptor 1 (not through `process.stdout`) is not intercepted; the JavaScript bundle has none, and the native SDK addon is assumed not to print to it. On POSIX a momentarily full pipe can make the synchronous deny write fail with `EAGAIN`; it is retried while bytes keep being accepted, for at most two seconds without one and never past two seconds after the configured deadline - and in no case past 32 s, two seconds after the largest accepted deadline (every write is tried once whatever the clock says, so a bundle that stalled the event loop past the give-up but under the host's timeout still puts its deny on a healthy standard output, and a first attempt that came that late keeps up to two seconds of retries of its own, bounded by that 32 s ceiling; a transport that dribbles the deny a byte at a time is not a stall and gets the whole deny; a write that reports zero bytes accepted is waited out like a refusal, and one that reports a count that is not a number, negative, or larger than what was offered is an error, never progress), then takes the exit-2 path: still a blocking error, delivered on standard error instead of as JSON.
+- **What the shim cannot close.** The deny is written synchronously, and if standard output cannot be written at all the shim exits with code 2 (a blocking error for the host) rather than 0 with an empty, permit-shaped output. A synchronous hang inside the bundle or the native SDK addon keeps the event loop from running the deadline timer at all; only the host timeout ends that, which blocks the call on Claude Code 2.1.295 and later (`onFailure: "block"`) and lets it proceed on older versions. A write straight to file descriptor 1 (not through `process.stdout`) is not intercepted; the JavaScript bundle has none, and the native SDK addon is assumed not to print to it. On POSIX a momentarily full pipe can make the synchronous deny write fail with `EAGAIN`; it is retried while bytes keep being accepted, for at most two seconds without one and never past two seconds after the configured deadline - and in no case past 32 s, two seconds after the largest accepted deadline (every write is tried once whatever the clock says, so a bundle that stalled the event loop past the give-up but under the host's timeout still puts its deny on a healthy standard output, and a first attempt that came that late keeps up to two seconds of retries of its own, bounded by that 32 s ceiling; a transport that dribbles the deny a byte at a time is not a stall and gets the whole deny; a write that reports zero bytes accepted is waited out like a refusal, and one that reports a count that is not a number, negative, or larger than what was offered is an error, never progress), then takes the exit-2 path: still a blocking error, delivered on standard error instead of as JSON.
 
 ### Self-protection
 
@@ -147,6 +162,6 @@ npm run build               # compile the source
 npm run build:marketplace   # regenerate plugins/atbash/runtime/
 ```
 
-`build:marketplace` regenerates the committed universal runtime from the pinned npm SDK version and downloads its supported native packages.
+`build:marketplace` regenerates the committed universal runtime from the pinned npm SDK version and downloads its supported native packages. Each release is checked to rebuild the committed runtime byte for byte from these sources. `node plugins/atbash/runtime-environment.mjs` prints the environment the committed runtime was built for (`prod`).
 
-See [SECURITY.md](SECURITY.md) to report a vulnerability.
+See [CONTRIBUTING.md](CONTRIBUTING.md) to report a bug and [SECURITY.md](SECURITY.md) to report a vulnerability.

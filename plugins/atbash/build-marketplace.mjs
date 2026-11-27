@@ -99,9 +99,21 @@ export function isEntryPoint(argv1 = process.argv[1], moduleUrl = import.meta.ur
 }
 
 export async function buildMarketplace(environment = selectBuildEnvironment()) {
+  const npmCli = resolveNpmCli();
+  if (environment.sdkInstallDir !== undefined) {
+    // A dev build installs its SDK from dev/package-lock.json, never from the workspace lockfile,
+    // which carries only the production SDK.
+    run(process.execPath, [
+      npmCli,
+      "ci",
+      "--prefix",
+      environment.sdkInstallDir,
+      "--no-audit",
+      "--no-fund",
+    ]);
+  }
   const { packageJsonPath: sdkPackagePath, version: sdkVersion } =
     resolveEnvironmentSdk(environment);
-  const npmCli = resolveNpmCli();
   const tar = resolveTar();
   const tempDir = await mkdtemp(join(tmpdir(), "atbash-marketplace-"));
   let swapped = false;

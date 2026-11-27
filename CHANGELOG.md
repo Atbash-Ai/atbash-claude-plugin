@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+All notable changes to this project are documented here.
+
+## 0.6.0 - 2026-11-25
+
+- Block the tool call when the hook cannot start, times out, is killed, or exits without a decision: `hooks/hooks.json` sets `"onFailure": "block"` (Claude Code 2.1.295 and later; older versions ignore it and let the call proceed).
+- Honour an organisation's shadow, monitor or off mode in the hook: a `BLOCK` or `HOLD` the mode does not enforce now runs immediately, and the hook logs `would block: <reason>` to standard error and to `~/.config/atbash/shadow.log`. A call the judge acknowledges before judging it (the fast path) runs without waiting and is logged as not judged yet. The mode counts only when the judge signed it for that call; everything else still fails closed.
+- Let tool calls run while protection is turned Off or paused for the organisation: the judge then only logs the call under a signed `off` mode, and SDK 0.16.0 permits that answer instead of refusing it as unchecked. The same logged answer from a plan that only logs, or for a deactivated agent, is still refused.
+- Update the bundled SDK from `@atbash/sdk` 0.9.2 to 0.16.0. It enforces the organisation's mode on the client, checks the signature on every `atbash.ai` judge reply, and is private-chain only. The hook sets `requireEnforcement` explicitly, and the plugin's own re-check of the judge's `allow` field is removed: the SDK now refuses an answer that does not grant `allow: true` itself.
+
+## 0.5.0 - 2026-09-24
 
 - Let guided setup run when the plugin is installed from a marketplace: self-protection denied every setup helper command, because a real install runs the helper from `~/.claude/plugins/cache/`. The exact helper commands now pass self-protection and are still judged once configured; `profile disconnect` stays denied, and `profile switch` passes only before any configuration exists.
 - Build the setup plan on the network the Atbash deployment serves (discovery's `availableNetworks`) and allow the Free plan on private, so new users on a private-only deployment are no longer onboarded onto public. The setup skill now documents the exact plan format, and plan errors name the action and field to fix.
@@ -10,18 +19,10 @@
 - Report the new agent's status from `setup continue`, so verifying setup needs no separately judged status call.
 - Accept setup and management plans only from the job's `planPath` under `~/.config/atbash/plans/`.
 - Tell the setup and management skills to cancel a job (`setup cancel` / `manage cancel`) when the user stops before approving, or when its session was cancelled, rejected or expired. Cancelling a session that already ended on Atbash now still deletes the job's local session secret and key-delivery key, except for a completed setup whose new agent key is not yet activated (the helper says to run `setup continue`).
-
-## 0.5.0 - 2026-09-24
-
 - Add browser-approved Claude onboarding sessions with exact, one-time change proposals.
 - Store agent credentials and host profiles locally with restricted permissions and atomic activation.
 - Support encrypted browser-generated key delivery and loopback-only existing-agent key connection.
 - Route the fail-closed hook and status checks through the selected host profile while preserving legacy configuration.
-
-All notable changes to this project are documented here.
-
-## Unreleased
-
 - Fixed a fail-open when the hook is stopped by a signal: under node's default action `SIGTERM`, `SIGINT` or `SIGHUP` ended the hook with no output, and Claude Code ran the tool call (measured in Claude Code 2.1.292). The shim now answers those with its fixed deny. `SIGKILL` cannot be caught and remains a host-side limitation, documented in the README.
 - Closed one-call bypasses of self-protection found in review: globs, brackets and brace lists on a protected name; Windows `\?` / `\.` prefixes, NTFS `::$DATA` and trailing dots on a path (and `.claude/plugins`, `.codex/hooks`, `.codex/plugins` protected at any level); `sort -o`, `uniq` output files, `sed -e w` and `git grep -O` (no longer treated as readers) and `git --ext-diff` after the subcommand; paths built from separate string arguments in `node -e` / `python -c`; short base64 decoded in place, `rev`, `file://` URIs; and every limit (length, tokens, lookups, depth) is now a deny instead of a pass. Environment coverage now includes the Windows registry copy, fish `set -x`, Python `os.environ` / `env={}` and Node `process.env`, and a nested agent started with a changed `HOME`, `NODE_OPTIONS`, `PATH`, TLS trust or `--setting-sources`.
 - Fixed two fail-opens found in review of the endpoint rule and the verdict path. (1) A judge answer of `verdict: ALLOW, action_type: allow, allow: false` was a permit: SDK 0.9.1's `auditToolCall` maps it from `action_type` alone. A permit now also needs the judge's own `allow === true` (`requireJudgeAllow` in `src/atbash/guard.ts`, which observes the SDK's `judgeAction` result for that call). (2) Any https judge with a verify key - both writable in `~/.config/atbash/config.json` - was accepted without the developer flag, and `https://localhost.` or a loopback DNS name passed as remote. Only Atbash's own judge hosts are now accepted on their own; any other endpoint needs `ATBASH_ENDPOINT`, `ATBASH_JUDGE_VERIFY_PUBKEY` (66 hex, no `0x`) and `ATBASH_DEV_ALLOW_LOCAL_JUDGE=1`, all from the hook's environment.

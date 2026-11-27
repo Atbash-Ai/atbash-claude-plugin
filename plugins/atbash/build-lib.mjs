@@ -1,10 +1,10 @@
 import { build } from "esbuild";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { chmod, copyFile, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import process from "node:process";
-import { URL } from "node:url";
+import { fileURLToPath, URL } from "node:url";
 
 export const nativePackages = {
   "darwin-arm64": "@atbash/sdk-darwin-arm64",
@@ -15,9 +15,31 @@ export const nativePackages = {
 
 const sdkNativeMarker = 'require2("../index.js")';
 const require = createRequire(import.meta.url);
-const environments = JSON.parse(
-  readFileSync(new URL("./build-environments.json", import.meta.url), "utf8"),
-);
+
+// The development environment (its service, chains and SDK) lives in the repository's dev/
+// directory, which is not part of the public release. This shipped file knows only prod.
+export const devEnvironmentDir = fileURLToPath(new URL("../../dev/", import.meta.url));
+
+/**
+ * Every build environment this checkout can build: prod from build-environments.json, plus dev
+ * when dev/build-environment.json exists. A dev environment installs its SDK under dev/ (see
+ * dev/package.json), so `sdkInstallDir` points there.
+ */
+export function loadBuildEnvironments(devDir = devEnvironmentDir) {
+  const environments = JSON.parse(
+    readFileSync(new URL("./build-environments.json", import.meta.url), "utf8"),
+  );
+  const devFile = join(devDir, "build-environment.json");
+  if (existsSync(devFile)) {
+    if (Object.hasOwn(environments, "dev")) {
+      throw new Error("build-environments.json must not define dev; it lives in dev/.");
+    }
+    environments.dev = { ...JSON.parse(readFileSync(devFile, "utf8")), sdkInstallDir: devDir };
+  }
+  return environments;
+}
+
+const environments = loadBuildEnvironments();
 
 /**
  * The build environment comes from `--env <name>` or ATBASH_BUILD_ENV and
@@ -39,10 +61,23 @@ export function selectBuildEnvironment(argv = process.argv.slice(2), env = proce
 
 /** The installed SDK package for an environment, with a resolver rooted at that package. */
 export function resolveEnvironmentSdk(environment) {
-  const packageJsonPath = join(
-    dirname(dirname(require.resolve(environment.sdkPackage))),
-    "package.json",
-  );
+  let entry;
+  if (environment.sdkInstallDir === undefined) {
+    entry = require.resolve(environment.sdkPackage);
+  } else {
+    // Only the copy installed under dev/ counts, never one left in the workspace's node_modules.
+    const installed = join(environment.sdkInstallDir, "node_modules", environment.sdkPackage);
+    if (!existsSync(join(installed, "package.json"))) {
+      throw new Error(
+        `${environment.sdkPackage} is not installed for the ${environment.name} build. ` +
+          `Run npm ci --prefix ${environment.sdkInstallDir}.`,
+      );
+    }
+    entry = createRequire(join(environment.sdkInstallDir, "package.json")).resolve(
+      environment.sdkPackage,
+    );
+  }
+  const packageJsonPath = join(dirname(dirname(entry)), "package.json");
   const { version } = JSON.parse(readFileSync(packageJsonPath, "utf8"));
   if (typeof version !== "string" || version.length === 0) {
     throw new Error(`Could not resolve the installed Atbash SDK version from ${packageJsonPath}.`);
@@ -57,6 +92,9 @@ export async function bundleAtbash(outdir, { minify = false, sourcemap = true, e
     ...(environment.sdkPackage === "@atbash/sdk"
       ? {}
       : { alias: { "@atbash/sdk": environment.sdkPackage } }),
+    ...(environment.sdkInstallDir === undefined
+      ? {}
+      : { nodePaths: [join(environment.sdkInstallDir, "node_modules")] }),
     bundle: true,
     entryPoints: {
       index: "src/index.ts",
