@@ -12,6 +12,8 @@ import { createSetupBootstrap, NOT_SET_UP_REASON, type SetupBootstrap } from "./
 import { buildAtbashContext } from "./context.js";
 import { sanitizeReason, type PreToolUseInput } from "./protocol.js";
 import {
+  atbashStateReason,
+  checkAtbashStateAccess,
   checkSelfProtection,
   defaultSelfProtectionContext,
   selfProtectionReason,
@@ -67,14 +69,22 @@ export async function evaluatePreToolUse(
   // Local and deterministic, before the judge or even the configuration: a call that would switch
   // Atbash off or re-point it is denied whatever the judge would say, and whether or not Atbash is
   // configured. A failure of the check itself is a deny, never a pass to the judge.
-  // The exceptions are an exact onboarding plan step (bootstrap.isPlanStep): a non-secret plan
-  // under <config>/plans/ that the user still signs in the browser, and an exact helper command
-  // (bootstrap.isHelperStep), which a real install runs from the guarded plugin cache. Both are
-  // judged like any other call.
+  // The exceptions are an exact plan step (bootstrap.isPlanStep): a non-secret plan under
+  // <config>/plans/ that the user still signs in the browser, and an exact helper command
+  // (bootstrap.isHelperStep), which a real install runs from the guarded plugin cache. Both still
+  // go on to isOwnSetupStep or the judge below.
+  // Any call that names the Atbash configuration directory, reads included, is denied here too
+  // (checkAtbashStateAccess), so it never reaches the judge. Only the plan steps name it on purpose;
+  // a helper command never needs to, so it is checked like any other call.
   let hit: SelfProtectionHit | undefined;
+  let stateHit: SelfProtectionHit | undefined;
   try {
-    if (bootstrap.isPlanStep?.(input) !== true && bootstrap.isHelperStep?.(input) !== true) {
+    const planStep = bootstrap.isPlanStep?.(input) === true;
+    if (!planStep && bootstrap.isHelperStep?.(input) !== true) {
       hit = checkSelfProtection(input.tool_name, input.tool_input, protection);
+    }
+    if (!planStep && hit === undefined) {
+      stateHit = checkAtbashStateAccess(input.tool_name, input.tool_input, protection);
     }
   } catch {
     return {
@@ -85,6 +95,21 @@ export async function evaluatePreToolUse(
   }
   if (hit !== undefined) {
     return { allow: false, verdict: "BLOCK", reason: selfProtectionReason(hit) };
+  }
+  if (stateHit !== undefined) {
+    return { allow: false, verdict: "BLOCK", reason: atbashStateReason(stateHit) };
+  }
+  // Atbash's own onboarding steps run without the judge, configured or not: an existing agent's
+  // policy must not decide whether the user can onboard. See bootstrap.isOwnSetupStep, which never
+  // throws (any failure there means "judge it").
+  let ownSetupStep: boolean;
+  try {
+    ownSetupStep = (await bootstrap.isOwnSetupStep?.(input)) === true;
+  } catch {
+    ownSetupStep = false;
+  }
+  if (ownSetupStep) {
+    return { allow: true, source: "setup-bootstrap" };
   }
 
   let guard: ToolCallGuard;

@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here.
 
+## 0.6.1 - 2026-11-30
+
+- `setup start` checks for an agent that is already configured (a selected profile, or a key from an earlier version) before onboarding. It changes nothing and asks whether to keep that agent (`setup start --existing use`) or onboard a new one (`setup start --existing new`); the existing agent stays selected until the new one is activated.
+- Atbash's own setup steps (the setup skill, the exact `setup start|inspect|continue|cancel|check` helper commands, and the plan write and `setup plan`) are no longer sent to the configured agent's judge, so a strict, jailed or shadow-mode agent no longer blocks or logs its own setup. `profile` and `manage` commands are still judged, and `profile disconnect` is still denied.
+- A tool call that names Atbash's own state under `~/.config/atbash/` (pending jobs, credentials, profiles, hosts, plans), reads included, is denied locally and never reaches the judge, so it cannot jail the agent. The helper deletes the setup plan when the new agent is activated.
+- Remove stale Atbash hook entries: on every `setup start` (including when it stops to ask about an existing agent), a `setup continue` that finishes, `profile connect`, and the new `setup check`, the helper removes any Atbash hook in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`) that runs an older or missing plugin runtime, keeps every other hook and setting, and verifies that the installed plugin's hook points to an existing runtime. Stale entries in a project's `.claude/settings.json` or `.claude/settings.local.json` are reported with the file to fix, not edited.
+- New `setup check --host claude`: reports the configured agent, its status and the hook check (repairing stale entries as above) without changing the agent. The setup skill runs it first when you ask whether Atbash is working or to troubleshoot it.
+- Update the bundled SDK from `@atbash/sdk` 0.16.0 to 0.17.0, the current release.
+
 ## 0.6.0 - 2026-11-25
 
 - Block the tool call when the hook cannot start, times out, is killed, or exits without a decision: `hooks/hooks.json` sets `"onFailure": "block"` (Claude Code 2.1.295 and later; older versions ignore it and let the call proceed).

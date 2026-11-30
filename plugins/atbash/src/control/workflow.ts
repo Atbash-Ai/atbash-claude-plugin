@@ -20,7 +20,7 @@ import { ControlStore, type AgentCredential, type AgentProfile, type PendingJob 
 
 export type AgentStatusCheck = () => Promise<AgentStatusSummary>;
 
-async function defaultStatusCheck(): Promise<AgentStatusSummary> {
+export async function defaultStatusCheck(): Promise<AgentStatusSummary> {
   const status = await getAtbashStatus();
   return status.ready
     ? { ready: true, state: status.state }
@@ -28,7 +28,7 @@ async function defaultStatusCheck(): Promise<AgentStatusSummary> {
 }
 
 // Checked inside the helper so verifying setup never needs a separately judged tool call.
-async function activeAgentStatus(check: AgentStatusCheck): Promise<AgentStatusSummary> {
+export async function activeAgentStatus(check: AgentStatusCheck): Promise<AgentStatusSummary> {
   try {
     return await check();
   } catch {
@@ -263,6 +263,14 @@ export async function activateCompletedJob(
     createdAt,
   };
   await store.activate({ credential, profile });
+  // The plan has done its job; nothing under the Atbash configuration directory is left for the
+  // agent to read back. Best effort: the profile is already active, so a failure to delete the plan
+  // (EISDIR, EPERM) must not turn a successful activation into an error.
+  try {
+    await store.removePlan(job.jobId);
+  } catch {
+    // the plan stays; setup still reports the activation
+  }
   job.activatedProfileId = profileId;
   job.activatedAt = createdAt;
   job.keyDeliveryPrivateKeyPem = "destroyed-after-activation";

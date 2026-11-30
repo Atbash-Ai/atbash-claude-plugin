@@ -100,6 +100,8 @@ interface ProtectedRoot {
 
 interface Scope {
   context: SelfProtectionContext;
+  /** Patterns matched at any depth (ANYWHERE for the switch-off check). */
+  anywhere: readonly { parts: readonly string[]; tree: boolean; target: string }[];
   roots: ProtectedRoot[];
   /**
    * Deleting or moving a directory that contains a protected file changes that file too, so a
@@ -201,6 +203,7 @@ function absoluteDirs(values: readonly (string | undefined)[]): string[] {
 function createScope(context: SelfProtectionContext): Scope {
   const scope: Scope = {
     context,
+    anywhere: ANYWHERE,
     roots: [],
     floors: [],
     lookups: MAX_FS_LOOKUPS,
@@ -370,7 +373,11 @@ function expandHome(path: string, context: SelfProtectionContext): string {
   return match === null ? path : context.homeDir + path.slice(match[0].length);
 }
 
-function toAbsolute(path: string, context: SelfProtectionContext): string {
+function toAbsolute(
+  path: string,
+  context: SelfProtectionContext,
+  cwd: string = context.cwd,
+): string {
   const expanded = expandHome(path, context);
   if (isAbsolute(expanded) || /^[a-z]:[\\/]/i.test(expanded)) return expanded;
   // `\\?\` / `\\.\` / `\??\` in front of an absolute path names that path (normalizePath drops the
@@ -380,7 +387,7 @@ function toAbsolute(path: string, context: SelfProtectionContext): string {
   if (unprefixed !== expanded && (isAbsolute(unprefixed) || /^[a-z]:[\\/]/i.test(unprefixed))) {
     return unprefixed;
   }
-  return join(context.cwd, expanded);
+  return join(cwd, expanded);
 }
 
 /** Match normalized path components (literal or glob) against the protected set. */
@@ -389,7 +396,7 @@ function matchParts(
   scope: Scope,
   ancestors: boolean,
 ): string | undefined {
-  for (const rule of ANYWHERE) {
+  for (const rule of scope.anywhere) {
     const n = rule.parts.length;
     for (let start = 0; start + n <= parts.length; start += 1) {
       const window = rule.parts.every((part, offset) => parts[start + offset]?.(part) === true);
@@ -450,7 +457,12 @@ function resolveLinks(path: string, scope: Scope): string | undefined {
   }
 }
 
-function protectedPathTarget(raw: string, scope: Scope, ancestors: boolean): string | undefined {
+function protectedPathTarget(
+  raw: string,
+  scope: Scope,
+  ancestors: boolean,
+  cwd: string = scope.context.cwd,
+): string | undefined {
   let text = raw.trim();
   if (text === "" || text.includes("\0")) return undefined;
   if (text.length > 4096) {
@@ -475,7 +487,7 @@ function protectedPathTarget(raw: string, scope: Scope, ancestors: boolean): str
       return undefined;
     }
     for (const item of expanded) {
-      const absolute = toAbsolute(item, scope.context);
+      const absolute = toAbsolute(item, scope.context, cwd);
       const target = GLOB_CHARS.test(item)
         ? matchPath(absolute, scope, ancestors)
         : (matchPath(absolute, scope, ancestors) ??
@@ -487,7 +499,7 @@ function protectedPathTarget(raw: string, scope: Scope, ancestors: boolean): str
     }
     return undefined;
   }
-  const absolute = toAbsolute(text, scope.context);
+  const absolute = toAbsolute(text, scope.context, cwd);
   const direct = matchPath(absolute, scope, ancestors);
   if (direct !== undefined) return direct;
   const linked = resolveLinks(absolute, scope);
@@ -1220,6 +1232,149 @@ export function checkSelfProtection(
     }
   }
   return scope.exhausted ? OVER_LIMIT : undefined;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Atbash's own state: read access too.
+// ---------------------------------------------------------------------------------------------
+
+const STATE_TARGET = "the Atbash configuration directory (setup and key files)";
+
+/**
+ * The Atbash configuration directories on this machine, whole: ATBASH_CONFIG_DIR when it is set
+ * (the helper's jobs, plans, keys, profiles and host selection), and `.config/atbash` under each
+ * home directory, where the SDK's own config file and key files live whatever ATBASH_CONFIG_DIR
+ * says (and the helper's state when it is unset). Anchored to these paths: a workspace directory
+ * that happens to be called `.config/atbash` is not Atbash's.
+ */
+function createStateScope(context: SelfProtectionContext): Scope {
+  const scope: Scope = {
+    context,
+    anywhere: [],
+    roots: [],
+    floors: [],
+    lookups: MAX_FS_LOOKUPS,
+    exhausted: false,
+    realpaths: new Map(),
+  };
+  const homes = absoluteDirs([context.homeDir, context.env.HOME, context.env.USERPROFILE]);
+  const dirs = [
+    ...absoluteDirs([context.env.ATBASH_CONFIG_DIR]),
+    ...homes.map((home) => join(home, ".config", "atbash")),
+  ];
+  for (const dir of [...dirs]) {
+    const real = realpath(dir, scope);
+    if (real !== undefined) dirs.push(real);
+  }
+  for (const dir of new Set(dirs)) {
+    for (const form of pathForms(dir)) {
+      scope.roots.push({ path: form, tree: true, target: STATE_TARGET });
+    }
+  }
+  return scope;
+}
+
+/** Commands that change the working directory for the commands after them. */
+const CHANGE_DIRECTORY = new Set(["cd", "pushd", "chdir", "set-location", "sl"]);
+
+/**
+ * The paths a command names, each resolved against the directory it runs in: the session's working
+ * directory, or the one an earlier `cd` entered (`cd ~/.config/atbash && cat credentials/…`,
+ * `cd ~/.config && ls atbash`). Before any `cd`, a word counts when it looks like a path; after
+ * one, every word does, relative to the directory entered. So the match stays anchored to the real
+ * configuration directory, and `cd ~/proj && cat .config/atbash/x` is a workspace file.
+ */
+function commandStateTarget(segmentsText: string, scope: Scope): string | undefined {
+  let cwd = scope.context.cwd;
+  let entered = false;
+  let tokens = 0;
+  for (const segment of segmentsText.split(/\|\||&&|[;|&\n()`]|\$\(/)) {
+    const words = segment.split(/[\s<>]+/).filter((word) => word !== "");
+    for (const word of words) {
+      if (word.startsWith("-") && !word.includes("=")) continue;
+      const value = word.includes("=") ? word.slice(word.indexOf("=") + 1) : word;
+      if (value === "") continue;
+      if (!entered && !/[/.~*?[{]/.test(value) && !/^\$|%/.test(value)) continue;
+      tokens += 1;
+      if (tokens > MAX_TOKENS) {
+        scope.exhausted = true;
+        return undefined;
+      }
+      const target = protectedPathTarget(value, scope, false, cwd);
+      if (target !== undefined) return target;
+    }
+    const [command = "", ...args] = words;
+    if (CHANGE_DIRECTORY.has(command)) {
+      const dir = args.find((arg) => !arg.startsWith("-"));
+      cwd = dir === undefined ? scope.context.homeDir : toAbsolute(dir, scope.context, cwd);
+      entered = true;
+    }
+  }
+  return undefined;
+}
+
+/** A Glob pattern is a path: relative to the tool's `path`, or to the working directory. */
+function globPatternPath(toolInput: unknown): string | undefined {
+  if (typeof toolInput !== "object" || toolInput === null) return undefined;
+  const { pattern, path } = toolInput as { pattern?: unknown; path?: unknown };
+  if (typeof pattern !== "string" || pattern.trim() === "") return undefined;
+  if (typeof path !== "string" || path.trim() === "") return pattern;
+  if (isAbsolute(pattern) || /^[a-z]:[\\/]|^~(?=$|[\\/])/i.test(pattern)) return pattern;
+  return `${path.replace(/[\\/]+$/, "")}/${pattern}`;
+}
+
+/**
+ * A call that names the Atbash configuration directory or anything under it, in any way, reads
+ * included: a Read of `config.json`, a Grep or Glob whose `path` is the directory itself,
+ * `grep -r … ~/.config/atbash`, `cd ~/.config/atbash && …`. checkSelfProtection lets reads through
+ * to the judge, and the judge rightly treats these as credential files: a read of a setup plan
+ * after activation got a RED verdict under the new agent's Developer policy and jailed it within
+ * seconds. Nothing the agent needs is in this directory (the setup helper reports what setup
+ * needs), so such a call is denied here, locally, and never reaches the judge or counts against
+ * the agent. The runner skips this for the exact plan steps, which name a plan path on purpose.
+ */
+export function checkAtbashStateAccess(
+  toolName: string,
+  toolInput: unknown,
+  context: SelfProtectionContext,
+): SelfProtectionHit | undefined {
+  const name = toolName.toLowerCase();
+  const leaf = name.split(/__|\./).pop() ?? name;
+  const out: Collected = { commands: [], paths: [], patches: [], overflow: false };
+  if (typeof toolInput === "string" && SHELL_TOOLS.test(leaf)) out.commands.push(toolInput);
+  collect(toolInput, "", out, 0);
+  if (out.overflow) return OVER_LIMIT;
+  if (leaf === "glob") {
+    const pattern = globPatternPath(toolInput);
+    if (pattern !== undefined) out.paths.push(pattern);
+  }
+  if (out.commands.length === 0 && out.paths.length === 0 && out.patches.length === 0) {
+    return undefined;
+  }
+  const scope = createStateScope(context);
+  for (const path of [...out.paths, ...out.patches.flatMap(patchPaths)]) {
+    const target = protectedPathTarget(path, scope, false);
+    if (target !== undefined) return { target };
+  }
+  for (const command of out.commands) {
+    if (command.length > MAX_TEXT) return OVER_LIMIT;
+    const forms = commandForms(command);
+    if (forms === undefined) return OVER_LIMIT;
+    for (const form of forms) {
+      const target = commandStateTarget(form.segments, scope);
+      if (target !== undefined) return { target };
+      if (scope.exhausted) return OVER_LIMIT;
+    }
+  }
+  return scope.exhausted ? OVER_LIMIT : undefined;
+}
+
+export function atbashStateReason(hit: SelfProtectionHit): string {
+  return (
+    `Atbash BLOCK: this call names ${hit.target}. The agent does not read or change it: ` +
+    "the Atbash setup helper reports everything setup needs (run its inspect or continue step instead). " +
+    "This was decided locally and was not sent to the judge."
+  );
 }
 
 export function selfProtectionReason(hit: SelfProtectionHit): string {

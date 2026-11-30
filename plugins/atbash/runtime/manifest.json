@@ -1,22 +1,22 @@
 {
   "environment": "prod",
-  "sdkVersion": "0.16.0",
+  "sdkVersion": "0.17.0",
   "platforms": {
     "darwin-arm64": {
-      "package": "@atbash/sdk-darwin-arm64@0.16.0",
-      "sha256": "c4df0e26007d270da3d15620ee47f69dae0f8673613e3f6e7ef9b0b30196bab0"
+      "package": "@atbash/sdk-darwin-arm64@0.17.0",
+      "sha256": "f5251fc17837cc53424b9939fa40b2977e2c3d13d6d49e46381d79ce9af93d89"
     },
     "linux-arm64": {
-      "package": "@atbash/sdk-linux-arm64-gnu@0.16.0",
-      "sha256": "88edaef489c20fc33d91f1fc485a4fefad55c837560daf1415047b0b2518e98c"
+      "package": "@atbash/sdk-linux-arm64-gnu@0.17.0",
+      "sha256": "aeba8b1acf525d6d7be65e07eaf5c75a6bd4bc66d067e47d9df5139944e26972"
     },
     "linux-x64": {
-      "package": "@atbash/sdk-linux-x64-gnu@0.16.0",
-      "sha256": "4f820c18990cb32ef9b8a75ddf5b8dbbfade28a478fc003878572c73164d2221"
+      "package": "@atbash/sdk-linux-x64-gnu@0.17.0",
+      "sha256": "5e87f2de41a1fc091bec93c7cd5330774fbf2b0e4e5d0cee2ef62608b61dde4f"
     },
     "win32-x64": {
-      "package": "@atbash/sdk-win32-x64-msvc@0.16.0",
-      "sha256": "a1c020f54e4ddd688329e8603a9a439cb96f7f5132cb1279805c8e221782fbcb"
+      "package": "@atbash/sdk-win32-x64-msvc@0.17.0",
+      "sha256": "02ef75d90b220b90595720a8fefd8a5680c49bfb4fc7c855d3fbfe9710d1b396"
     }
   }
 }

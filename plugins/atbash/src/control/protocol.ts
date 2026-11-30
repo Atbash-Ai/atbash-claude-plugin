@@ -1,3 +1,6 @@
+import type { ExistingConfiguration } from "./existing.js";
+import type { ClaudeHookReport } from "./hook-check.js";
+
 export type ControlHost = "codex" | "claude";
 export type ControlPurpose = "onboard" | "manage";
 export type ControlNetwork = "public" | "private";
@@ -173,6 +176,29 @@ export interface PublicJobView {
   execution?: Omit<ExecutionView, "keyDeliveries"> & { keyDeliveryCount: number };
   agentStatus?: AgentStatusSummary;
   message?: string;
+}
+
+/**
+ * What `setup check` found, without changing anything about the agent:
+ *  - READY: an agent is configured, its status is ready, and the hook is verified;
+ *  - FIX_HOOK: the hook check failed or could not verify the hook (see `hook.nextSteps`);
+ *  - SETUP: nothing is configured for the host;
+ *  - AGENT_NOT_READY: the hook is fine, but the configured agent is not ready (see `agentStatus`).
+ */
+export type SetupCheckNextAction = "READY" | "FIX_HOOK" | "SETUP" | "AGENT_NOT_READY";
+
+export interface SetupCheckView {
+  schemaVersion: 1;
+  host: ControlHost;
+  nextAction: SetupCheckNextAction;
+  /** The same public details `setup start` reports for CHOOSE_EXISTING, or null when nothing is
+   *  configured. Never a key. */
+  existing: ExistingConfiguration | null;
+  /** The configured agent's status, as `setup start` checks it; null when nothing is configured. */
+  agentStatus: AgentStatusSummary | null;
+  /** The hook check and repair, for the host this plugin installs its hook for. */
+  hook?: ClaudeHookReport;
+  message: string;
 }
 
 // Plan errors name the field and the fields allowed, so an assistant building

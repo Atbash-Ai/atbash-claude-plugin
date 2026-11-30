@@ -131,6 +131,12 @@ export class ControlStore {
     await rm(this.path("plans", jobId), { force: true });
   }
 
+  /** Delete a job's plan once it is no longer needed (after activation): nothing under the
+   *  Atbash configuration directory is left for the agent to read back. */
+  async removePlan(jobId: string): Promise<void> {
+    await rm(this.path("plans", jobId), { force: true });
+  }
+
   /** The one location a job's non-secret plan is read from; the setup hook allows writes only here. */
   planPath(jobId: string): string {
     return this.path("plans", jobId);

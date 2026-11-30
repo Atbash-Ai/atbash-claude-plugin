@@ -1,9 +1,12 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { getConfigPath, keyPathCandidates } from "@atbash/sdk";
+import { KEY_FILENAMES } from "@atbash/sdk";
 
-import type { ControlHost } from "../control/protocol.js";
-import { configRoot } from "../control/store.js";
+import { createStatusClient, getAtbashStatus } from "../atbash/status.js";
+import { existingConfiguration } from "../control/existing.js";
+import type { AgentStatusSummary, ControlHost } from "../control/protocol.js";
+import { ControlStore, configRoot } from "../control/store.js";
 import type { PreToolUseInput } from "./protocol.js";
 
 /**
@@ -51,12 +54,25 @@ export interface SetupBootstrap {
   isPlanStep?(input: PreToolUseInput): boolean;
   /** The exact helper commands self-protection lets through (see isHelperStep). */
   isHelperStep?(input: PreToolUseInput): boolean;
+  /** Atbash's own setup steps, allowed without the judge whatever is configured (see
+   *  isOwnSetupStep). */
+  isOwnSetupStep?(input: PreToolUseInput): boolean | Promise<boolean>;
 }
+
+/** The existing agent's status, as `setup start` checks it. */
+export type ExistingAgentStatusCheck = () => Promise<AgentStatusSummary>;
 
 export interface SetupBootstrapOptions {
   host?: ControlHost;
   env?: NodeJS.ProcessEnv;
   pluginRoot?: string | undefined;
+  /** Where the SDK's own configuration (config file, key file) is looked for. Defaults to the
+   *  SDK's own choice, `$HOME` or the OS home directory; a seam for tests. */
+  home?: string | undefined;
+  /** The existing agent's status for `setup start --existing new`; a seam for tests. */
+  statusCheck?: ExistingAgentStatusCheck;
+  /** How long that status check may take before the call is judged instead. */
+  statusTimeoutMs?: number;
 }
 
 function hasControlCharacter(value: string): boolean {
@@ -84,8 +100,27 @@ function canonical(path: string): string {
   }
 }
 
-function hasUserConfigKey(): boolean {
-  const path = getConfigPath();
+/** The home directory the SDK reads its own configuration from, unless one is given. */
+function sdkHome(options: SetupBootstrapOptions): string {
+  return options.home ?? (process.env.HOME || homedir() || "");
+}
+
+/**
+ * The SDK's own configuration file and key files under `home`: what its getConfigPath() and
+ * keyPathCandidates() return when `$HOME` is `home`. Those take no home argument and read
+ * `process.env.HOME`, so they cannot be pointed at a test fixture without changing the process
+ * environment; the paths are rebuilt here instead (the key file names come from the SDK), and a
+ * test compares the two in a child process whose `HOME` is a temp directory.
+ */
+export function sdkConfigurationPaths(home: string): { configPath: string; keyPaths: string[] } {
+  const directory = join(home, ".config", "atbash");
+  return {
+    configPath: join(directory, "config.json"),
+    keyPaths: KEY_FILENAMES.map((name) => join(directory, name)),
+  };
+}
+
+function hasUserConfigKey(path: string): boolean {
   if (!existsSync(path)) return false;
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8")) as { agentKey?: unknown };
@@ -101,8 +136,10 @@ export function hasAtbashConfiguration(options: SetupBootstrapOptions = {}): boo
   const env = options.env ?? process.env;
   if (env.ATBASH_AGENT_KEY?.trim()) return true;
   if (pathExists(join(configRoot(env), "hosts", `${options.host ?? "claude"}.json`))) return true;
-  if (hasUserConfigKey()) return true;
-  return keyPathCandidates().some(pathExists);
+  // The SDK's own config file and key files, under the given home rather than the process's, so
+  // a test fixture never sees a real key.
+  const { configPath, keyPaths } = sdkConfigurationPaths(sdkHome(options));
+  return hasUserConfigKey(configPath) || keyPaths.some(pathExists);
 }
 
 /**
@@ -224,8 +261,8 @@ function isPlanCommand(
  * The two onboarding steps that touch `<config>/plans/`: writing a plan and handing it to the
  * helper. Self-protection guards the whole Atbash configuration directory, so without this the
  * guided setup and management flows could never submit a plan. A plan is a non-secret proposal
- * the user still signs in the browser; it cannot switch Atbash off or change its key. The call
- * still goes to the judge (or the setup bootstrap) like any other.
+ * the user still signs in the browser; it cannot switch Atbash off or change its key. An onboarding
+ * plan step is then allowed without the judge (isOwnSetupStep); a management plan step is judged.
  */
 export function isPlanStep(input: PreToolUseInput, options: SetupBootstrapOptions = {}): boolean {
   const toolInput = record(input.tool_input);
@@ -252,6 +289,7 @@ export function isPlanStep(input: PreToolUseInput, options: SetupBootstrapOption
  */
 const HELPER_COMMANDS: Readonly<Record<string, ReadonlySet<string>>> = {
   "atbash-setup": new Set([
+    "setup check",
     "setup start",
     "setup inspect",
     "setup continue",
@@ -267,7 +305,8 @@ const HELPER_COMMANDS: Readonly<Record<string, ReadonlySet<string>>> = {
  * Exactly `node <the plugin's own launcher> <helper command> [plain arguments]`: the same strict
  * form setup mode accepts, with no `--service`. Running the plugin's own helper cannot switch
  * Atbash off or re-point it, except `profile switch`, which selects another agent; it passes only
- * while no configuration exists. The call is still judged once Atbash is configured.
+ * while no configuration exists. Once Atbash is configured, the onboarding `setup` commands are
+ * allowed without the judge (isOwnSetupStep) and the `profile` and `manage` commands are judged.
  */
 export function isHelperStep(
   input: PreToolUseInput,
@@ -293,6 +332,193 @@ export function isHelperStep(
       ),
   );
   return matches && (name !== "profile switch" || !configured());
+}
+
+/** The setup helper commands that can be exempt from the judge (see isOwnSetupStep). */
+const OWN_SETUP_COMMANDS = new Set([
+  "setup check",
+  "setup start",
+  "setup inspect",
+  "setup continue",
+  "setup cancel",
+]);
+
+/** How long the hook waits for the existing agent's status before judging `--existing new`. */
+export const EXISTING_STATUS_TIMEOUT_MS = 5_000;
+
+/** Status states that mean the existing agent cannot act: it is broken, so onboarding its
+ *  replacement need not go through it. `service_error` is not one: the check failed. */
+const NOT_READY_STATES = new Set(["configuration_error", "agent_not_registered", "agent_jailed"]);
+
+async function defaultExistingStatus(): Promise<AgentStatusSummary> {
+  // Two requests at most (the agent, then its policy), each bounded so neither outlives the check.
+  const status = await getAtbashStatus(() =>
+    createStatusClient({ timeoutMs: Math.floor(EXISTING_STATUS_TIMEOUT_MS / 2) }),
+  );
+  return status.ready
+    ? { ready: true, state: status.state }
+    : { ready: false, state: status.state, message: status.message };
+}
+
+/** The value of a `--name value` option that appears exactly once, else undefined. */
+function soleOption(args: readonly string[], name: string): string | undefined {
+  if (args.some((arg) => arg.startsWith(`${name}=`))) return undefined;
+  const indexes = args.flatMap((arg, index) => (arg === name ? [index] : []));
+  return indexes.length === 1 ? args[(indexes[0] as number) + 1] : undefined;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    // Not unref'd: the timer keeps the hook alive until it settles, so a status check that hangs
+    // without holding a handle still ends in a decision (judged) rather than an early exit.
+    timer = setTimeout(() => reject(new Error("timed out")), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * `setup start` with no `--existing`, or `--existing use`, changes nothing about the selected
+ * agent: the first only reports what is configured, the second keeps it and repairs the hook.
+ * `--existing new` opens a session to onboard a replacement, so it is exempt only when there is
+ * nothing to replace, or what is there is unreadable or not ready (jailed, unregistered, invalid).
+ * A ready agent's own policy judges it, and so does a status check that fails or runs out of
+ * time. The check is the one the helper runs for the same command.
+ */
+async function isExemptStart(
+  args: readonly string[],
+  options: SetupBootstrapOptions,
+): Promise<boolean> {
+  if (args.some((arg) => arg.startsWith("--existing=") || arg.startsWith("--host="))) return false;
+  if (!args.includes("--existing")) return true;
+  const choice = soleOption(args, "--existing");
+  if (choice === "use") return true;
+  if (choice !== "new") return false;
+  // The status check runs as this hook's host, so only that host's replacement can be exempt.
+  if (soleOption(args, "--host") !== (options.host ?? "claude")) return false;
+  return hasNoReadyAgent(options);
+}
+
+/**
+ * `setup check --host <h>` reports what is configured and repairs the hook, as plain `setup start`
+ * does, and changes nothing about the selected agent. Exempt only in exactly that form: one
+ * `--host` with a host the helper accepts, and no other argument.
+ */
+function isExemptCheck(args: readonly string[]): boolean {
+  return args.length === 2 && args[0] === "--host" && (args[1] === "claude" || args[1] === "codex");
+}
+
+/**
+ * True while this hook's host has no ready agent to judge Atbash's own onboarding: nothing is
+ * configured, the configuration is unreadable or invalid, or the existing agent is not ready
+ * (jailed, unregistered, configuration_error). It is the check the helper runs for
+ * `setup start --existing new`. A ready agent, a `service_error`, or a status check that fails or
+ * runs out of time is false, so the call is judged.
+ */
+async function hasNoReadyAgent(options: SetupBootstrapOptions): Promise<boolean> {
+  const host = options.host ?? "claude";
+  const env = options.env ?? process.env;
+  try {
+    const existing = await existingConfiguration(
+      host,
+      new ControlStore(configRoot(env)),
+      env,
+      sdkHome(options),
+    );
+    if (existing === null || existing.unreadable === true) return true;
+    const status = await withTimeout(
+      (options.statusCheck ?? defaultExistingStatus)(),
+      options.statusTimeoutMs ?? EXISTING_STATUS_TIMEOUT_MS,
+    );
+    return !status.ready && NOT_READY_STATES.has(status.state);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True for a later step of an onboarding job that is still exempt: the job, read as the helper
+ * reads it, was started by `setup start` (purpose `onboard`), is still pending (not activated,
+ * not past `expiresAt`), and there is still no ready agent to judge it (hasNoReadyAgent). So a
+ * job started while the agent was jailed is judged once the agent is ready again, and when a
+ * ready agent's policy approved `--existing new`, that policy judges the job's later steps too.
+ */
+async function isPendingOnboardingJob(
+  jobId: string | undefined,
+  options: SetupBootstrapOptions,
+): Promise<boolean> {
+  if (jobId === undefined || !JOB_ID.test(jobId)) return false;
+  const env = options.env ?? process.env;
+  try {
+    const job = await new ControlStore(configRoot(env)).readJob(jobId);
+    if (job.purpose !== "onboard" || job.activatedProfileId) return false;
+    if (!(Date.parse(job.expiresAt) > Date.now())) return false;
+  } catch {
+    return false;
+  }
+  return hasNoReadyAgent(options);
+}
+
+/**
+ * Atbash's own onboarding steps, allowed without the judge even when an agent is already
+ * configured: before, an existing agent's policy judged setup itself, so a strict or jailed agent
+ * blocked the onboarding meant to replace it, and shadow mode logged every step. They are:
+ *  - loading the setup skill;
+ *  - `setup start` from this plugin's own launcher (plain arguments, no `--service`), within the
+ *    limits of isExemptStart: a ready agent still judges `--existing new`;
+ *  - `setup check --host <h>` from the same launcher, in exactly that form (isExemptCheck);
+ *  - `setup inspect|continue|cancel <job>` and the plan steps (writing `<config>/plans/<job>.json`
+ *    and `setup plan <job> --input` it), only for a pending onboarding job, and only while there is
+ *    still no ready agent to judge them (isPendingOnboardingJob). A management job's steps change
+ *    an existing agent, so they are judged; so are an expired or activated job's.
+ * None of them can switch Atbash off or change its key: a session does nothing until the wallet
+ * owner approves it in the browser, and activation only selects the agent that approval created.
+ * `profile` commands and `manage` stay judged.
+ */
+export async function isOwnSetupStep(
+  input: PreToolUseInput,
+  options: SetupBootstrapOptions = {},
+): Promise<boolean> {
+  const toolInput = record(input.tool_input);
+  if (!toolInput) return false;
+  const env = options.env ?? process.env;
+  if (input.tool_name === "Skill") {
+    return typeof toolInput.skill === "string" && SETUP_SKILLS.has(toolInput.skill);
+  }
+  if (input.tool_name === "Write") {
+    const filePath = toolInput.file_path;
+    return (
+      typeof filePath === "string" &&
+      isPlanFile(filePath, env) &&
+      (await isPendingOnboardingJob(basename(filePath).slice(0, -".json".length), options))
+    );
+  }
+  if (input.tool_name !== "Bash" || options.pluginRoot === undefined) return false;
+  const command = toolInput.command;
+  if (typeof command !== "string") return false;
+  const words = splitPlainCommand(command);
+  if (!words || words[0] !== "node") return false;
+  const [, script = "", area = "", action = "", ...args] = words;
+  if (area === "setup" && action === "plan") {
+    return (
+      isPlanCommand(command, input.cwd, options.pluginRoot, env) &&
+      (await isPendingOnboardingJob(args[0], options))
+    );
+  }
+  if (!OWN_SETUP_COMMANDS.has(`${area} ${action}`)) return false;
+  if (args.some((arg) => arg === "--service" || arg.startsWith("--service="))) return false;
+  const launcher = join(
+    options.pluginRoot,
+    "skills",
+    "atbash-setup",
+    "scripts",
+    "atbash-control.mjs",
+  );
+  if (!samePath(script, input.cwd, launcher)) return false;
+  if (action === "check") return isExemptCheck(args);
+  return action === "start"
+    ? isExemptStart(args, options)
+    : isPendingOnboardingJob(args[0], options);
 }
 
 /**
@@ -385,5 +611,6 @@ export function createSetupBootstrap(options: SetupBootstrapOptions = {}): Setup
     isSetupCall: (input) => isSetupToolCall(input, resolved),
     isPlanStep: (input) => isPlanStep(input, resolved),
     isHelperStep: (input) => isHelperStep(input, resolved),
+    isOwnSetupStep: (input) => isOwnSetupStep(input, resolved),
   };
 }

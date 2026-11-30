@@ -1,6 +1,6 @@
 {
   "name": "@atbash/claude-plugin",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "license": "MIT",
   "private": true,
   "description": "Atbash safety enforcement and secure local onboarding for Claude Code.",
@@ -22,6 +22,6 @@
     "status": "node dist/status.cjs"
   },
   "dependencies": {
-    "@atbash/sdk": "0.16.0"
+    "@atbash/sdk": "0.17.0"
   }
 }

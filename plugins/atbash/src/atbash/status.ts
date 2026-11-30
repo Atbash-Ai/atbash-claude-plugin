@@ -40,7 +40,9 @@ export interface StatusClient {
 
 export type StatusClientFactory = () => StatusClient;
 
-function createStatusClient(): StatusClient {
+/** The status client for the configured agent. `timeoutMs` bounds each request to Atbash (default:
+ *  the hook's own timeout). */
+export function createStatusClient(options: { timeoutMs?: number } = {}): StatusClient {
   // The same endpoint rule as the hook: status must not report "ready" for a judge the hook refuses.
   assertJudgeEndpointAllowed();
   const configuration = resolveGuardConfiguration("claude");
@@ -48,7 +50,7 @@ function createStatusClient(): StatusClient {
     failClosed: true,
     ...(configuration.agentKey ? { agentKey: configuration.agentKey } : {}),
     ...(configuration.orgName ? { orgName: configuration.orgName } : {}),
-    timeoutMs: resolveTimeoutMs(),
+    timeoutMs: options.timeoutMs ?? resolveTimeoutMs(),
   });
   const statusConfiguration: StatusConfiguration = {
     source: configuration.source,
@@ -65,7 +67,7 @@ function createStatusClient(): StatusClient {
 }
 
 export async function getAtbashStatus(
-  createClient: StatusClientFactory = createStatusClient,
+  createClient: StatusClientFactory = () => createStatusClient(),
 ): Promise<AtbashStatus> {
   let client: StatusClient;
   try {
