@@ -878,7 +878,8 @@ function isReadOnlySegment(segment: string): boolean {
   while (index < words.length && KEYWORDS.has(words[index] ?? "")) index += 1;
   if (index >= words.length || HEADERS.has(words[index] ?? "")) return true;
   // A plain assignment statement reads nothing and runs nothing; an assignment in front of a
-  // command changes how that command behaves (LESSOPEN, GIT_EXTERNAL_DIFF, LD_PRELOAD).
+  // command changes how that command behaves (a pager's input preprocessor, GIT_EXTERNAL_DIFF,
+  // LD_PRELOAD).
   let assignments = 0;
   while (index < words.length && /^[a-z_][a-z0-9_]*=/.test(words[index] ?? "")) {
     index += 1;

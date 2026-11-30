@@ -56,7 +56,7 @@ After setup, start a new Claude Code session and review the Atbash hook with `/h
 To check an installed setup, ask Claude Code whether Atbash is working. The setup skill runs the helper's `setup check --host claude`, which opens no session and changes nothing about the agent: it reports the configured agent (public details only) and its status, runs the same hook check as setup (removing stale Atbash entries from your Claude Code settings), and returns `nextAction`: `READY`, `FIX_HOOK`, `SETUP` (nothing configured) or `AGENT_NOT_READY`. Check the local agent status of the installed plugin with:
 
 ```bash
-ls ~/.claude/plugins/cache/atbash-ai/atbash/                          # the installed version, for example 0.6.1
+ls ~/.claude/plugins/cache/atbash-ai/atbash/                          # the installed version, for example 0.6.2
 node ~/.claude/plugins/cache/atbash-ai/atbash/<version>/runtime/status.cjs
 ```
 

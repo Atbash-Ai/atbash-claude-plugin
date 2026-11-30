@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here.
 
+## 0.6.2 - 2026-11-30
+
+- Prepare the plugin for Anthropic's plugin directory: a 1024x1024 icon (`.claude-plugin/icon.png`) and the directory listing fields in `plugin.json` (`displayName`, `icon`, `documentationUrl`, `supportUrl`, `privacyPolicyUrl`, `termsOfServiceUrl`), which Claude Code ignores when it loads the plugin.
+- Rewrite the plugin's own README: how to install it, what it runs, what it sends to atbash.ai, and what it stores on your machine.
+- Remove the unused `main` field from the plugin's `package.json`. The hook, the setup helper and the runtime are unchanged.
+
 ## 0.6.1 - 2026-11-30
 
 - `setup start` checks for an agent that is already configured (a selected profile, or a key from an earlier version) before onboarding. It changes nothing and asks whether to keep that agent (`setup start --existing use`) or onboard a new one (`setup start --existing new`); the existing agent stays selected until the new one is activated.

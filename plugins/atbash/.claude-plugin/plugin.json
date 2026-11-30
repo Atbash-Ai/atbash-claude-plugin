@@ -1,12 +1,18 @@
 {
   "name": "atbash",
-  "version": "0.6.1",
+  "displayName": "Atbash",
+  "version": "0.6.2",
   "description": "Guards Claude Code tool calls and provides browser-approved local Atbash onboarding and agent management.",
+  "icon": "./.claude-plugin/icon.png",
   "author": {
     "name": "Atbash AI",
     "url": "https://atbash.ai"
   },
   "homepage": "https://atbash.ai",
+  "documentationUrl": "https://github.com/Atbash-Ai/atbash-claude-plugin#readme",
+  "supportUrl": "https://github.com/Atbash-Ai/atbash-claude-plugin/issues",
+  "privacyPolicyUrl": "https://atbash.ai/privacy",
+  "termsOfServiceUrl": "https://atbash.ai/terms",
   "repository": "https://github.com/Atbash-Ai/atbash-claude-plugin",
   "license": "MIT",
   "keywords": ["atbash", "safety", "security", "policy", "guardrails", "hooks"]
