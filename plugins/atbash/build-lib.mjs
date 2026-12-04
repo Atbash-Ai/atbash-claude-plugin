@@ -85,10 +85,25 @@ export function resolveEnvironmentSdk(environment) {
   return { packageJsonPath, version, require: createRequire(packageJsonPath) };
 }
 
+/**
+ * The plugin's own version, from its manifest: what the setup helper reports to Atbash as the
+ * client version (`__ATBASH_PLUGIN_VERSION__`, see src/control/workflow.ts).
+ */
+export function pluginVersion() {
+  const { version } = JSON.parse(
+    readFileSync(new URL("./.claude-plugin/plugin.json", import.meta.url), "utf8"),
+  );
+  if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
+    throw new Error(".claude-plugin/plugin.json has no valid version.");
+  }
+  return version;
+}
+
 export async function bundleAtbash(outdir, { minify = false, sourcemap = true, environment }) {
   await rm(outdir, { force: true, recursive: true });
 
   await build({
+    define: { __ATBASH_PLUGIN_VERSION__: JSON.stringify(pluginVersion()) },
     ...(environment.sdkPackage === "@atbash/sdk"
       ? {}
       : { alias: { "@atbash/sdk": environment.sdkPackage } }),

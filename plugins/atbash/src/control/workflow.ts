@@ -40,7 +40,15 @@ export async function activeAgentStatus(check: AgentStatusCheck): Promise<AgentS
   }
 }
 
-export const CONTROL_CLIENT_VERSION = "0.5.0";
+/** Replaced by the build with the plugin's version from .claude-plugin/plugin.json. */
+declare const __ATBASH_PLUGIN_VERSION__: string | undefined;
+
+/**
+ * The client version the helper reports to Atbash when it opens a session (shown on the Connect
+ * page): the plugin's own version, set by the build. An unbundled build (the tests) has none.
+ */
+export const CONTROL_CLIENT_VERSION: string =
+  typeof __ATBASH_PLUGIN_VERSION__ === "string" ? __ATBASH_PLUGIN_VERSION__ : "development";
 
 function publicExecution(execution: ExecutionView): NonNullable<PublicJobView["execution"]> {
   const { keyDeliveries, ...safe } = execution;

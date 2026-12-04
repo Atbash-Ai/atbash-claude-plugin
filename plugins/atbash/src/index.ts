@@ -10,3 +10,4 @@ export {
 export { getAtbashStatus } from "./atbash/status.js";
 export { parsePreToolUseInput, serializeDeny } from "./hook/protocol.js";
 export { evaluatePreToolUse } from "./hook/runner.js";
+export { CONTROL_CLIENT_VERSION } from "./control/workflow.js";

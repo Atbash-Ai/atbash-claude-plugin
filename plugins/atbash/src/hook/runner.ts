@@ -157,5 +157,21 @@ export async function evaluatePreToolUse(
     return { allow: true, source: "atbash", ...(unenforced === undefined ? {} : { unenforced }) };
   }
 
+  // A deactivated agent is not judged: the judge says so in a signed reply and every call is
+  // refused, which would include the setup meant to replace it. Atbash's own setup steps run, as
+  // they do while the agent is jailed (bootstrap.isOwnSetupStepForDeactivatedAgent); every other
+  // call stays refused. A failure of the check is a refusal.
+  if (decision.agentDeactivated === true) {
+    let replacementStep: boolean;
+    try {
+      replacementStep = (await bootstrap.isOwnSetupStepForDeactivatedAgent?.(input)) === true;
+    } catch {
+      replacementStep = false;
+    }
+    if (replacementStep) {
+      return { allow: true, source: "setup-bootstrap" };
+    }
+  }
+
   return denyFromDecision(decision);
 }

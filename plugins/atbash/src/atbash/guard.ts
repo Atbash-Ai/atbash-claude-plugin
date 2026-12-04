@@ -15,8 +15,13 @@ export const MAX_ATBASH_TIMEOUT_MS = 30_000;
 /**
  * The SDK's decision, with the field a client-enforcing SDK adds when the organisation's mode let
  * a refused action run. Declared here because the production SDK's types do not carry it yet.
+ * `agentDeactivated` is set by markDeactivatedAgent, never by the SDK.
  */
-export type GuardDecision = Decision & { wouldVerdict?: "BLOCK" | "HOLD" };
+export type GuardDecision = Decision & {
+  wouldVerdict?: "BLOCK" | "HOLD";
+  /** The judge's signed reply for this call said the agent is deactivated, and did not judge it. */
+  agentDeactivated?: true;
+};
 
 export interface ToolCallGuard {
   auditToolCall(input: ToolCallInput): Promise<GuardDecision>;
@@ -181,11 +186,72 @@ export function createAtbashGuard(host: ControlHost = "claude"): ToolCallGuard {
   // wrapper that re-checked this for SDK 0.9.x is gone; the built-hook tests keep the case).
   // `requireEnforcement` refuses an answer that carries no enforcement decision at all, and the
   // organisation's mode relaxes a verdict only when the judge signed it for this call.
-  return Atbash.fromConfig({
-    failClosed: true,
-    requireEnforcement: true,
-    ...(configuration.agentKey ? { agentKey: configuration.agentKey } : {}),
-    ...(configuration.orgName ? { orgName: configuration.orgName } : {}),
-    timeoutMs: resolveTimeoutMs(),
-  });
+  return markDeactivatedAgent(
+    Atbash.fromConfig({
+      failClosed: true,
+      requireEnforcement: true,
+      ...(configuration.agentKey ? { agentKey: configuration.agentKey } : {}),
+      ...(configuration.orgName ? { orgName: configuration.orgName } : {}),
+      timeoutMs: resolveTimeoutMs(),
+    }),
+  );
+}
+
+/** The parts of the SDK's judge result markDeactivatedAgent reads. */
+interface ObservedJudgeResult {
+  agentDeactivated?: unknown;
+  toolCallId?: unknown;
+  record?: { signatureChecked?: unknown; boundToCall?: unknown };
+}
+
+/**
+ * Mark a refusal that came from a deactivated agent.
+ *
+ * The judge does not judge a deactivated agent's calls: it answers `agent_active: false` and
+ * records nothing, and with `requireEnforcement` the SDK refuses that answer as unchecked. The SDK
+ * reads the field into its judge result (`agentDeactivated`), but its Decision does not carry it.
+ * This observes the result `auditToolCall` hands to the SDK's own `decide` and adds
+ * `agentDeactivated: true` to the refusal, only when the reply's signature was checked and the
+ * reply names this call (the SDK's `record.signatureChecked` and `record.boundToCall`).
+ *
+ * It never changes a decision: the hook decides what a deactivated agent's refusal allows
+ * (runner.ts: only Atbash's own setup steps). If a later SDK has no `decide`, nothing is marked and
+ * the refusal stands, as before.
+ */
+export function markDeactivatedAgent<Guard extends ToolCallGuard>(client: Guard): Guard {
+  // Patched on this client only, so it stays the SDK client the rest of the plugin expects.
+  const target = client as unknown as {
+    decide?: unknown;
+    auditToolCall: (input: ToolCallInput) => Promise<GuardDecision>;
+  };
+  const decide = target.decide;
+  if (typeof decide !== "function") return client;
+  const audit = target.auditToolCall;
+  let observed: ObservedJudgeResult | undefined;
+  target.decide = function (this: unknown, result: ObservedJudgeResult): unknown {
+    observed = result;
+    return (decide as (result: ObservedJudgeResult) => unknown).call(this, result);
+  };
+  target.auditToolCall = async function (
+    this: unknown,
+    input: ToolCallInput,
+  ): Promise<GuardDecision> {
+    observed = undefined;
+    const decision = await audit.call(this, input);
+    // Set by the `decide` above while auditToolCall ran; TypeScript cannot see that assignment.
+    const result = observed as ObservedJudgeResult | undefined;
+    observed = undefined;
+    if (
+      decision.allow !== true &&
+      result?.agentDeactivated === true &&
+      result.record?.signatureChecked === true &&
+      result.record.boundToCall === true &&
+      typeof result.toolCallId === "string" &&
+      result.toolCallId === decision.toolCallId
+    ) {
+      return { ...decision, agentDeactivated: true };
+    }
+    return decision;
+  };
+  return client;
 }

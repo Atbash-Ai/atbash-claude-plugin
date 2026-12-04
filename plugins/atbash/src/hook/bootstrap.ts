@@ -57,6 +57,9 @@ export interface SetupBootstrap {
   /** Atbash's own setup steps, allowed without the judge whatever is configured (see
    *  isOwnSetupStep). */
   isOwnSetupStep?(input: PreToolUseInput): boolean | Promise<boolean>;
+  /** The same steps when the configured agent is known to be deactivated (see
+   *  isOwnSetupStepForDeactivatedAgent). */
+  isOwnSetupStepForDeactivatedAgent?(input: PreToolUseInput): boolean | Promise<boolean>;
 }
 
 /** The existing agent's status, as `setup start` checks it. */
@@ -347,8 +350,15 @@ const OWN_SETUP_COMMANDS = new Set([
 export const EXISTING_STATUS_TIMEOUT_MS = 5_000;
 
 /** Status states that mean the existing agent cannot act: it is broken, so onboarding its
- *  replacement need not go through it. `service_error` is not one: the check failed. */
-const NOT_READY_STATES = new Set(["configuration_error", "agent_not_registered", "agent_jailed"]);
+ *  replacement need not go through it. `service_error` is not one: the check failed.
+ *  `agent_deactivated` never comes from the status check, which cannot see it: only the judge's
+ *  signed reply says so (see isOwnSetupStepForDeactivatedAgent). */
+const NOT_READY_STATES = new Set([
+  "configuration_error",
+  "agent_not_registered",
+  "agent_jailed",
+  "agent_deactivated",
+]);
 
 async function defaultExistingStatus(): Promise<AgentStatusSummary> {
   // Two requests at most (the agent, then its policy), each bounded so neither outlives the check.
@@ -381,7 +391,8 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
  * `setup start` with no `--existing`, or `--existing use`, changes nothing about the selected
  * agent: the first only reports what is configured, the second keeps it and repairs the hook.
  * `--existing new` opens a session to onboard a replacement, so it is exempt only when there is
- * nothing to replace, or what is there is unreadable or not ready (jailed, unregistered, invalid).
+ * nothing to replace, or what is there is unreadable or not ready (jailed, unregistered, invalid,
+ * or deactivated, which only the judge's reply shows: isOwnSetupStepForDeactivatedAgent).
  * A ready agent's own policy judges it, and so does a status check that fails or runs out of
  * time. The check is the one the helper runs for the same command.
  */
@@ -522,6 +533,32 @@ export async function isOwnSetupStep(
 }
 
 /**
+ * Atbash's own setup steps (isOwnSetupStep) for a configured agent that is deactivated.
+ *
+ * The status check cannot tell a deactivated agent from a ready one, so `setup start --existing
+ * new` and an onboarding job's later steps go to the judge. The judge does not judge a deactivated
+ * agent: it answers, signed, that the agent is deactivated, and every call is refused, the setup
+ * meant to replace the agent included. The runner asks this only for a refusal whose
+ * signed reply said so (GuardDecision.agentDeactivated), and allows the call when it is one of
+ * these steps: the same steps, in the same exact forms, that are exempt while the agent is jailed.
+ * A deactivated agent can approve nothing, so skipping it lets no working policy be bypassed, and
+ * the new agent still exists only once the wallet owner approves it in the browser.
+ */
+export function isOwnSetupStepForDeactivatedAgent(
+  input: PreToolUseInput,
+  options: SetupBootstrapOptions = {},
+): Promise<boolean> {
+  return isOwnSetupStep(input, {
+    ...options,
+    statusCheck: async () => ({
+      ready: false,
+      state: "agent_deactivated",
+      message: "The configured Atbash agent is deactivated.",
+    }),
+  });
+}
+
+/**
  * Claude Code writes a background task's output to
  * `<tmp>/claude/<project>/<session-id>/tasks/<task-id>.output`, named after the
  * session the hook is told about. Requiring that shape, for this session only,
@@ -612,5 +649,7 @@ export function createSetupBootstrap(options: SetupBootstrapOptions = {}): Setup
     isPlanStep: (input) => isPlanStep(input, resolved),
     isHelperStep: (input) => isHelperStep(input, resolved),
     isOwnSetupStep: (input) => isOwnSetupStep(input, resolved),
+    isOwnSetupStepForDeactivatedAgent: (input) =>
+      isOwnSetupStepForDeactivatedAgent(input, resolved),
   };
 }

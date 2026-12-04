@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here.
 
+## 0.6.3 - 2026-12-04
+
+- Let setup replace a deactivated agent: with a deactivated agent configured, every call was refused, `setup start --existing new` included, because the status check reads a deactivated agent as ready and the judge does not judge a deactivated agent. When the judge's signed reply for that exact call says the agent is deactivated, the setup steps that already run for a jailed agent (the setup skill, `setup start --existing new`, and a pending onboarding job's plan write, `setup plan`, `inspect`, `continue` and `cancel`) now run; every other call stays refused. A ready agent still judges its own replacement.
+- Report the plugin's own version as the client version when the setup helper opens a session (the Connect page showed "0.5.0"). The build takes it from `.claude-plugin/plugin.json`.
+
 ## 0.6.2 - 2026-11-30
 
 - Prepare the plugin for Anthropic's plugin directory: a 1024x1024 icon (`.claude-plugin/icon.png`) and the directory listing fields in `plugin.json` (`displayName`, `icon`, `documentationUrl`, `supportUrl`, `privacyPolicyUrl`, `termsOfServiceUrl`), which Claude Code ignores when it loads the plugin.
